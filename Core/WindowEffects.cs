@@ -42,6 +42,15 @@ public static class WindowEffects
             Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
     }
 
+    /// <summary>Moves and resizes in one call, in physical pixels (see <see cref="WindowEdgeResize"/>).</summary>
+    public static void SetPhysicalRect(Window window, int x, int y, int width, int height)
+    {
+        var hwnd = Handle(window);
+        if (hwnd == IntPtr.Zero) return;
+        Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, Math.Max(1, width), Math.Max(1, height),
+            Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+    }
+
     /// <summary>
     /// Puts a window directly above another one in the z-order. <c>SetWindowPos</c> inserts the
     /// window *after* the given handle, which is below it, so the window that currently sits above

@@ -130,7 +130,8 @@ public static class DevDrag
                     case 3:
                         if (tick < 5) break;
                         Native.GetWindowRect(noteHwnd, out noteBase);
-                        notePress = new Native.POINT { X = noteBase.Left + 40, Y = noteBase.Top + 18 };
+                        // 26 px down: below the top resize strip, still inside the header band
+                        notePress = new Native.POINT { X = noteBase.Left + 40, Y = noteBase.Top + 26 };
                         Native.SetCursorPos(notePress.X, notePress.Y);
                         Native.mouse_event(Native.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, IntPtr.Zero);
                         Log.Write($"drag#note start rect=[{noteBase.Left},{noteBase.Top} {noteBase.Width}x{noteBase.Height}] " +

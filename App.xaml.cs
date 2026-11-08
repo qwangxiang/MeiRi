@@ -155,6 +155,7 @@ public partial class App : Application
             if (e.Args.Contains("--drop")) DevDrop.Run(Calendar, Store, ShutdownApp);
             if (e.Args.Contains("--ui")) DevUi.Run(Calendar, Store, Notes, Settings, ShutdownApp);
             if (e.Args.Contains("--clip")) DevClip.Run(Notes, ShutdownApp);
+            if (e.Args.Contains("--resize")) DevResize.Run(Notes, ShutdownApp);
             if (e.Args.Contains("--hold")) DevProbe.Hold(Calendar, Store, !e.Args.Contains("--nopreview"), ShutdownApp);
             if (e.Args.Contains("--frames")) DevLab.Interactions(Calendar, Store, ShutdownApp);
             Log.Write($"startup complete in {startup.ElapsedMilliseconds} ms");

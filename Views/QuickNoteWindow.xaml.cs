@@ -2,7 +2,6 @@ using System;
 using System.Collections.Specialized;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -17,6 +16,7 @@ public partial class QuickNoteWindow : Window
 {
     private readonly QuickNoteManager _manager;
     private readonly WindowMover _mover = new();
+    private readonly WindowEdgeResize _resize = new() { MinWidth = 300, MinHeight = 190, MaxWidth = 900, MaxHeight = 820 };
     private readonly DispatcherTimer _titleTimer;
     private bool _headerDown;
     private bool _dragging;
@@ -26,6 +26,7 @@ public partial class QuickNoteWindow : Window
     private bool _frameHooked;
     private int _lastFrameTick;
     private int _frameCount;
+    private int _lastResizeTick;
 
     public QuickNoteWindow(QuickNoteManager manager, QuickNoteGroup group)
     {
@@ -48,6 +49,7 @@ public partial class QuickNoteWindow : Window
         };
 
         SourceInitialized += (_, _) => UpdateTitle();
+        BuildResizeGrips();
         group.Notes.CollectionChanged += OnNotesChanged;
         group.PropertyChanged += (_, e) =>
         {
@@ -295,10 +297,99 @@ public partial class QuickNoteWindow : Window
         Editor.CaretIndex = 0;
     }
 
-    private void ResizeThumb_DragDelta(object sender, DragDeltaEventArgs e)
+    // ------------------------------------------------------------------ resizing
+
+    /// <summary>
+    /// Eight invisible grips, one per edge and one per corner, laid over the card: the window has
+    /// no chrome of its own, so this is the only way to change its size. Every drag is measured in
+    /// physical pixels by <see cref="WindowEdgeResize"/>; the grips only decide which edges move.
+    /// </summary>
+    private void BuildResizeGrips()
     {
-        Width = Math.Clamp(Width + e.HorizontalChange, 300, 900);
-        Height = Math.Clamp(Height + e.VerticalChange, 190, 820);
+        // Corner 0 = a strip along one edge, otherwise the side of a square corner grip.
+        var grips = new (ResizeEdge Edge, HorizontalAlignment H, VerticalAlignment V, double Corner, Cursor Cursor)[]
+        {
+            (ResizeEdge.Left, HorizontalAlignment.Left, VerticalAlignment.Stretch, 0, Cursors.SizeWE),
+            (ResizeEdge.Right, HorizontalAlignment.Right, VerticalAlignment.Stretch, 0, Cursors.SizeWE),
+            (ResizeEdge.Top, HorizontalAlignment.Stretch, VerticalAlignment.Top, 0, Cursors.SizeNS),
+            (ResizeEdge.Bottom, HorizontalAlignment.Stretch, VerticalAlignment.Bottom, 0, Cursors.SizeNS),
+            // corners go last so they win the pixels they share with the two strips next to them
+            (ResizeEdge.Left | ResizeEdge.Top, HorizontalAlignment.Left, VerticalAlignment.Top, 16, Cursors.SizeNWSE),
+            (ResizeEdge.Right | ResizeEdge.Top, HorizontalAlignment.Right, VerticalAlignment.Top, 16, Cursors.SizeNESW),
+            (ResizeEdge.Left | ResizeEdge.Bottom, HorizontalAlignment.Left, VerticalAlignment.Bottom, 16, Cursors.SizeNESW),
+            (ResizeEdge.Right | ResizeEdge.Bottom, HorizontalAlignment.Right, VerticalAlignment.Bottom, 16, Cursors.SizeNWSE),
+        };
+
+        foreach (var (edge, h, v, corner, cursor) in grips)
+        {
+            var grip = new Border
+            {
+                Background = Brushes.Transparent,
+                HorizontalAlignment = h,
+                VerticalAlignment = v,
+                Cursor = cursor,
+                Tag = edge,
+            };
+            if (corner > 0)
+            {
+                grip.Width = corner;
+                grip.Height = corner;
+            }
+            else
+            {
+                bool horizontal = h == HorizontalAlignment.Stretch;
+                grip.Width = horizontal ? double.NaN : 5;
+                grip.Height = horizontal ? 5 : double.NaN;
+                // stay clear of the corners, whose grips are bigger
+                grip.Margin = horizontal ? new Thickness(13, 0, 13, 0) : new Thickness(0, 13, 0, 13);
+            }
+            grip.MouseLeftButtonDown += Grip_MouseLeftButtonDown;
+            grip.MouseMove += Grip_MouseMove;
+            grip.MouseLeftButtonUp += Grip_MouseLeftButtonUp;
+            grip.LostMouseCapture += (_, _) => EndResize(grip);
+            ResizeLayer.Children.Add(grip);
+        }
+    }
+
+    private void Grip_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Border grip || grip.Tag is not ResizeEdge edge) return;
+        e.Handled = true;
+        _resize.Begin(this, edge);
+        grip.CaptureMouse();
+    }
+
+    private void Grip_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_resize.Active) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndResize(sender as Border);
+            return;
+        }
+        // resizing a layered window means a full re-render, so the pointer is followed at about
+        // 120 Hz rather than once per input report
+        int now = Environment.TickCount;
+        if (now - _lastResizeTick < 8) return;
+        _lastResizeTick = now;
+        _resize.Update();
+    }
+
+    private void Grip_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_resize.Active) return;
+        _resize.Update();
+        EndResize(sender as Border);
+    }
+
+    private void EndResize(Border? grip)
+    {
+        bool wasActive = _resize.Active;
+        _resize.End();
+        _lastResizeTick = 0;
+        if (grip is { IsMouseCaptured: true }) grip.ReleaseMouseCapture();
+        if (!wasActive) return;
+        _mover.End();
     }
 
     // ------------------------------------------------------------------ tabs
