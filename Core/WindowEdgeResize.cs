@@ -90,6 +90,13 @@ public sealed class WindowEdgeResize
         _window.Width = width / _scaleX;
         _window.Height = height / _scaleY;
         WindowEffects.SetPhysicalRect(_window, left, top, width, height);
+
+        // The new size invalidates the text views inside the window, and WPF queues a caret update
+        // at Input priority — above layout. If that update runs while a view is still unformatted,
+        // TextBoxView.GetFormattedLine hits Environment.FailFast and the whole process dies with
+        // "不可恢复的系统错误" (COR_E_FAILFAST, 0x80131623). Formatting here, inside the same frame,
+        // leaves every view valid before the queued update can get its turn.
+        _window.UpdateLayout();
     }
 
     public void End()

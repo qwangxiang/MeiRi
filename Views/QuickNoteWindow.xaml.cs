@@ -53,7 +53,11 @@ public partial class QuickNoteWindow : Window
         group.Notes.CollectionChanged += OnNotesChanged;
         group.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(QuickNoteGroup.Selected)) UpdateTitle();
+            if (e.PropertyName != nameof(QuickNoteGroup.Selected)) return;
+            UpdateTitle();
+            // the binding has just replaced the whole text; format it before the caret update that
+            // the swap queued can run (an unformatted view makes WPF fail-fast, see WindowEdgeResize)
+            Editor.UpdateLayout();
         };
         Closed += (_, _) =>
         {
