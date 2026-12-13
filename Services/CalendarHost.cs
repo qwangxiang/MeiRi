@@ -38,6 +38,10 @@ public sealed class CalendarHost : IDisposable
     private DayEditorWindow? _editor;
     private BacklogWindow? _backlog;
     private DayPreviewWindow? _preview;
+    private CalendarWindow? _spotlight;
+    private SpotlightScrim? _scrim;
+    private bool _spotlightClosing;
+    private readonly Hotkey _hotkey = new();
     private HwndSource? _messageSource;
     private bool _systemEventsHooked;
 
@@ -101,7 +105,17 @@ public sealed class CalendarHost : IDisposable
     {
         CreateMessageWindow();
         HookSystemEvents();
+        RegisterHotkey();
         Rebuild();
+    }
+
+    private void RegisterHotkey()
+    {
+        if (_messageSource is null) return;
+        bool ok = _hotkey.Register(_messageSource.Handle, HotkeyId, _settings.SpotlightHotkey, out var reason);
+        Log.Write(ok
+            ? $"hotkey {Hotkey.Describe(_settings.SpotlightHotkey)} registered"
+            : $"hotkey {Hotkey.Describe(_settings.SpotlightHotkey)} not registered: {reason}");
     }
 
     private void CreateMessageWindow()
@@ -152,6 +166,13 @@ public sealed class CalendarHost : IDisposable
     {
         switch (msg)
         {
+            case Native.WM_HOTKEY:
+                if (wParam.ToInt32() == HotkeyId)
+                {
+                    ToggleSpotlight();
+                    handled = true;
+                }
+                break;
             case Native.WM_DISPLAYCHANGE:
             case 0x02E0: // WM_DPICHANGED
                 ScheduleRelayout();
@@ -201,7 +222,9 @@ public sealed class CalendarHost : IDisposable
         while (_windows.Count < _monitors.Count)
         {
             var window = new CalendarWindow(this, ViewModel);
-            window.Show();
+            // a hidden desktop calendar is still built: showing it later is then instant
+            if (_settings.ShowWidget) window.Show();
+            else window.Hide();
             _windows.Add(window);
         }
         while (_windows.Count > _monitors.Count)
@@ -412,6 +435,160 @@ public sealed class CalendarHost : IDisposable
         SettleLayout();
     }
 
+    // ------------------------------------------------------------------ the hotkey card
+
+    private const int HotkeyId = 0x4D52; // "MR"
+
+    private int _spotlightGen;
+
+    /// <summary>Dev switch: paint the backdrop flat, to measure what the blurred image costs.</summary>
+    public static bool SpotlightFlatBackdrop;
+
+    public bool IsSpotlightOpen => _spotlight is { IsVisible: true } && !_spotlightClosing;
+    public bool WidgetVisible => _settings.ShowWidget;
+
+    /// <summary>Opens or closes the centred calendar — what the global hotkey is bound to.</summary>
+    public void ToggleSpotlight()
+    {
+        if (IsSpotlightOpen) HideSpotlight();
+        else ShowSpotlight();
+    }
+
+    /// <summary>
+    /// Blurs the screen, puts the calendar in the middle of it, and animates the card in. The
+    /// backdrop is one opaque window painted with a blurred copy of the monitor, so the only thing
+    /// that re-renders per frame is the small card on top of it.
+    /// </summary>
+    public void ShowSpotlight()
+    {
+        var watch = LogTimings ? System.Diagnostics.Stopwatch.StartNew() : null;
+        int gen = ++_spotlightGen;
+        var monitor = ScreenUtil.MonitorAt(
+            Native.GetCursorPos(out var cursor) ? cursor.X : 0,
+            cursor.Y);
+        MenuFlyout.Close();
+        HidePreviewNow();
+
+        // a capture that is a moment old is reused, otherwise the monitor is grabbed right here:
+        // the whole point is that what is behind the card is what was on screen a blink ago
+        Brush? backdrop = SpotlightFlatBackdrop
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0xE8, 0xEC, 0xF6))
+            : Frost.SpotlightBrush(monitor.Bounds);
+        long t1 = watch?.ElapsedMilliseconds ?? 0;
+
+        if (_scrim is null)
+        {
+            _scrim = new SpotlightScrim();
+            _scrim.Dismissed += HideSpotlight;
+        }
+        _scrim.Cover(monitor.Bounds);
+        if (backdrop is not null) _scrim.SetBackdrop(backdrop);
+        _scrim.Show();
+        // a window created on one monitor and moved to another is resized by the dpi change;
+        // covering again afterwards leaves no sliver of desktop showing at the edges
+        _scrim.Cover(monitor.Bounds);
+        long t2 = watch?.ElapsedMilliseconds ?? 0;
+
+        if (_spotlight is null) _spotlight = new CalendarWindow(this, ViewModel, spotlight: true);
+        _spotlight.ResetAnimation();
+        _spotlight.ShowActivated = true;
+        _spotlight.Show();
+        long t3 = watch?.ElapsedMilliseconds ?? 0;
+        _spotlight.UpdateLayout();
+        CentreSpotlight(_spotlight, monitor);
+        long t4 = watch?.ElapsedMilliseconds ?? 0;
+        _spotlight.PlayEnter();
+        long t5 = watch?.ElapsedMilliseconds ?? 0;
+        WindowEffects.ForceForeground(_spotlight);
+        _spotlight.Activate();
+        ApplySpotlightLayer(true);
+        long t6 = watch?.ElapsedMilliseconds ?? 0;
+        if (watch is not null)
+            Log.Write($"spotlight open backdrop={t1} scrim={t2 - t1} card={t3 - t2} centre={t4 - t3} " +
+                      $"animate={t5 - t4} focus={t6 - t5} total={t6}");
+    }
+
+    public void HideSpotlight()
+    {
+        if (_spotlight is not { IsVisible: true } || _spotlightClosing) return;
+        _spotlightClosing = true;
+        int gen = ++_spotlightGen;
+        MenuFlyout.Close();
+        // the card is what the eye follows, so its fade decides when the windows actually go
+        _spotlight.PlayExit(() =>
+        {
+            if (gen != _spotlightGen) return;
+            _spotlight.Hide();
+            _spotlight.ResetAnimation();
+            _spotlightClosing = false;
+            FinishSpotlightBackdrop();
+            ApplySpotlightLayer(false);
+        });
+    }
+
+    private void FinishSpotlightBackdrop()
+    {
+        _scrim?.Hide();
+    }
+
+    private static void CentreSpotlight(CalendarWindow window, ScreenInfo monitor)
+    {
+        var (width, height) = WindowEffects.PhysicalSize(window);
+        if (width <= 0 || height <= 0) return;
+        var work = monitor.Work;
+        WindowEffects.SetPhysicalPosition(window,
+            work.Left + Math.Max(0, (work.Width - width) / 2),
+            work.Top + Math.Max(0, (work.Height - height) / 2));
+    }
+
+    /// <summary>
+    /// Cards opened from the centred calendar float above its backdrop instead of being owned by a
+    /// window that may disappear; closing it puts them back under the desktop calendar.
+    /// </summary>
+    private void ApplySpotlightLayer(bool on)
+    {
+        var adopted = _windows.FirstOrDefault();
+        foreach (var window in new Window?[] { _editor, _backlog, _preview })
+        {
+            if (window is null || !window.IsVisible) continue;
+            if (on)
+            {
+                window.Topmost = true;
+                continue;
+            }
+            if (adopted is not null && _settings.ShowWidget) Adopt(window, adopted);
+            window.Topmost = false;
+        }
+    }
+
+    // ------------------------------------------------------------------ desktop calendar visibility
+
+    public void SetWidgetVisible(bool visible)
+    {
+        if (_settings.ShowWidget == visible) return;
+        _settings.ShowWidget = visible;
+        SettingsService.Save(_settings);
+        if (!visible) HideFloating();
+        foreach (var window in _windows)
+        {
+            if (visible)
+            {
+                if (!window.IsVisible) window.Show();
+            }
+            else if (window.IsVisible)
+            {
+                window.Hide();
+            }
+        }
+        if (visible)
+        {
+            LayoutAll();
+            SettleLayout();
+        }
+        HidePreviewNow();
+        Log.Write($"desktop calendar {(visible ? "shown" : "hidden")}");
+    }
+
     // ------------------------------------------------------------------ anchored floating windows
 
     /// <summary>Moves the anchored windows so they keep their offset from the calendar.</summary>
@@ -503,9 +680,16 @@ public sealed class CalendarHost : IDisposable
 
     // ------------------------------------------------------------------ hit testing helpers
 
+    /// <summary>Every calendar on screen, including the centred card when it is up.</summary>
+    private IEnumerable<CalendarWindow> HitTestCalendars()
+    {
+        foreach (var window in _windows) yield return window;
+        if (_spotlight is { IsVisible: true }) yield return _spotlight;
+    }
+
     public DayCell? DayCellAt(int screenX, int screenY)
     {
-        foreach (var window in _windows)
+        foreach (var window in HitTestCalendars())
         {
             if (!window.IsVisible) continue;
             if (!WindowEffects.PointInside(window, screenX, screenY)) continue;
@@ -517,8 +701,7 @@ public sealed class CalendarHost : IDisposable
         return null;
     }
 
-    public TaskBoard? BoardAt(int screenX, int screenY, TaskBoard? exclude)
-    {
+    public TaskBoard? BoardAt(int screenX, int screenY, TaskBoard? exclude)    {
         if (_editor is { IsVisible: true } && !ReferenceEquals(_editor.Board, exclude)
             && WindowEffects.PointInside(_editor, screenX, screenY)) return _editor.Board;
         if (_backlog is { IsVisible: true } && !ReferenceEquals(_backlog.Board, exclude)
@@ -659,6 +842,9 @@ public sealed class CalendarHost : IDisposable
         // pass plus a window move, and the card is supposed to stay put while browsing dates)
         if (wasVisible && _editorAnchor is not null && ReferenceEquals(_editorAnchor.Owner, anchor))
             ApplyAnchor(_editor, _editorAnchor);
+        else if (TryPlaceAtSavedOffset(_editor, anchor, _settings.HasEditorPos, _settings.EditorX,
+                     _settings.EditorY, 452, 640, out var restored))
+            _editorAnchor = restored;
         else
             PlaceAnchored(_editor, anchor, CursorX(anchor), CursorY(anchor), EditorCardMargin, 452, 640,
                 double.NaN, a => _editorAnchor = a, besideOwner: true);
@@ -687,10 +873,38 @@ public sealed class CalendarHost : IDisposable
         {
             Warm(new DayEditorWindow(this, _store));
             Warm(new BacklogWindow(this, _store));
+            WarmSpotlight();
         }
         catch (Exception ex)
         {
             Log.Write("warmup failed: " + ex);
+        }
+    }
+
+    /// <summary>
+    /// Builds the centred card off screen once, so that the first press of the hotkey does not pay
+    /// for the first Show() of that window type (measured: 230 ms against 8 ms).
+    /// </summary>
+    private void WarmSpotlight()
+    {
+        if (_spotlight is not null) return;
+        try
+        {
+            _spotlight = new CalendarWindow(this, ViewModel, spotlight: true)
+            {
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
+            _spotlight.Show();
+            _spotlight.UpdateLayout();
+            WindowEffects.SetPhysicalPosition(_spotlight, -30000, -30000);
+            _spotlight.UpdateLayout();
+            _spotlight.Hide();
+            _spotlight.ResetAnimation();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("spotlight warmup failed: " + ex.Message);
         }
     }
 
@@ -746,9 +960,92 @@ public sealed class CalendarHost : IDisposable
         Adopt(_backlog, anchor);
         if (!_backlog.IsVisible) _backlog.Show();
 
-        PlaceAnchored(_backlog, anchor, CursorX(anchor), CursorY(anchor), EditorCardMargin, 452, 580, double.NaN, a => _backlogAnchor = a, besideOwner: true);
+        if (TryPlaceAtSavedOffset(_backlog, anchor, _settings.HasBacklogPos, _settings.BacklogX,
+                _settings.BacklogY, 452, 580, out var restored))
+            _backlogAnchor = restored;
+        else
+            PlaceAnchored(_backlog, anchor, CursorX(anchor), CursorY(anchor), EditorCardMargin, 452, 580,
+                double.NaN, a => _backlogAnchor = a, besideOwner: true);
         _backlog.Activate();
         _backlog.FocusInput();
+    }
+
+    // ------------------------------------------------------------------ dragging the cards
+
+    /// <summary>
+    /// Called when the user moved a card by its header. Its offset from the calendar becomes the
+    /// card's new home: the calendar drags it along from now on, and the next time it is opened it
+    /// comes back to the same place.
+    /// </summary>
+    public void CardMoved(Window window)
+    {
+        if (ReferenceEquals(window, _editor))
+        {
+            _editorAnchor = AnchorOf(window, _editorAnchor);
+            if (_editorAnchor is not null)
+            {
+                _settings.HasEditorPos = true;
+                _settings.EditorX = Math.Round(_editorAnchor.Dx);
+                _settings.EditorY = Math.Round(_editorAnchor.Dy);
+            }
+        }
+        else if (ReferenceEquals(window, _backlog))
+        {
+            _backlogAnchor = AnchorOf(window, _backlogAnchor);
+            if (_backlogAnchor is not null)
+            {
+                _settings.HasBacklogPos = true;
+                _settings.BacklogX = Math.Round(_backlogAnchor.Dx);
+                _settings.BacklogY = Math.Round(_backlogAnchor.Dy);
+            }
+        }
+        else
+        {
+            return;
+        }
+        SettingsService.Save(_settings);
+        if (LogTimings)
+            Log.Write($"card moved {window.GetType().Name} " +
+                      $"offset={(int)_settings.EditorX},{(int)_settings.EditorY}");
+    }
+
+    /// <summary>Re-reads a card's offset from its current rectangle.</summary>
+    private Anchor? AnchorOf(Window window, Anchor? existing)
+    {
+        var owner = existing?.Owner ?? _windows.FirstOrDefault();
+        if (owner is null) return existing;
+        var hwnd = WindowEffects.Handle(window);
+        if (hwnd == IntPtr.Zero) return existing;
+        if (!Native.GetWindowRect(hwnd, out var rect)) return existing;
+        if (!Native.GetWindowRect(owner.Handle, out var ownerRect)) return existing;
+        var anchor = existing ?? new Anchor { Owner = owner };
+        anchor.Owner = owner;
+        anchor.Dx = rect.Left - ownerRect.Left;
+        anchor.Dy = rect.Top - ownerRect.Top;
+        return anchor;
+    }
+
+    /// <summary>Puts a card back where the user left it, clamped to the work area of the calendar.</summary>
+    private static bool TryPlaceAtSavedOffset(Window window, CalendarWindow owner, bool hasPosition,
+        double dx, double dy, double designWidth, double designHeight, out Anchor anchor)
+    {
+        anchor = null!;
+        if (!hasPosition) return false;
+        if (!Native.GetWindowRect(owner.Handle, out var ownerRect)) return false;
+        var work = Native.WorkAreaOfWindow(owner.Handle);
+        double scale = VisualTreeHelper.GetDpi(owner).DpiScaleX;
+        if (scale <= 0) scale = 1;
+        // same fitting as BuildAnchor, so a card last used on a bigger monitor still fits here
+        window.Width = Math.Max(280, Math.Min(designWidth, (work.Width - 2 * EditorCardMargin * scale) / scale));
+        window.Height = Math.Max(200, Math.Min(designHeight, (work.Height - 2 * EditorCardMargin * scale) / scale));
+        window.UpdateLayout();
+        var (pw, ph) = WindowEffects.PhysicalSize(window);
+        if (pw <= 0 || ph <= 0) return false;
+        int x = Math.Clamp(ownerRect.Left + (int)dx, work.Left, Math.Max(work.Left, work.Right - pw));
+        int y = Math.Clamp(ownerRect.Top + (int)dy, work.Top, Math.Max(work.Top, work.Bottom - ph));
+        WindowEffects.SetPhysicalPosition(window, x, y);
+        anchor = new Anchor { Owner = owner, Dx = x - ownerRect.Left, Dy = y - ownerRect.Top };
+        return true;
     }
 
     public void CloseEditor()
@@ -776,6 +1073,9 @@ public sealed class CalendarHost : IDisposable
     /// <summary>Diagnostics: the open day-editor card, used by the drag/drop selftest.</summary>
     internal DayEditorWindow? EditorWindow => _editor;
 
+    /// <summary>Diagnostics: the centred card, so a selftest can open a day from it.</summary>
+    internal CalendarWindow? SpotlightWindow => _spotlight;
+
     /// <summary>The click position when the pointer is on the calendar, otherwise a point
     /// inside the calendar header (used by menu items and the tray hand-off).</summary>
     private static int CursorX(CalendarWindow anchor)
@@ -799,7 +1099,16 @@ public sealed class CalendarHost : IDisposable
     /// </summary>
     private static void Adopt(Window window, CalendarWindow owner)
     {
+        if (owner.IsSpotlight)
+        {
+            // the centred card is topmost and never moves, and a card owned by it would be hidden
+            // with it when the backdrop goes away, so these cards stand on their own
+            if (window.Owner is not null) window.Owner = null;
+            window.Topmost = true;
+            return;
+        }
         if (ReferenceEquals(window.Owner, owner)) return;
+        if (window.Topmost) window.Topmost = false;
         try
         {
             window.Owner = owner;
@@ -828,6 +1137,10 @@ public sealed class CalendarHost : IDisposable
             _backlog?.IsVisible == true);
         Append(sb, "preview", _preview is null ? IntPtr.Zero : WindowEffects.Handle(_preview),
             _preview?.IsVisible == true);
+        Append(sb, "scrim", _scrim is null ? IntPtr.Zero : WindowEffects.Handle(_scrim),
+            _scrim?.IsVisible == true);
+        Append(sb, "spotlight", _spotlight is null ? IntPtr.Zero : WindowEffects.Handle(_spotlight),
+            _spotlight?.IsVisible == true);
         return sb.ToString();
     }
 
@@ -875,6 +1188,8 @@ public sealed class CalendarHost : IDisposable
         bool notes = App.Instance.Settings.QuickNotes;
         if (notes) entries.Add(MenuFlyout.Item("新建便签", "\uE70F", () => App.Instance.Notes.OpenAtCursor()));
         entries.Add(MenuFlyout.Separator());
+        entries.Add(MenuFlyout.Toggle("显示桌面日历", "\uE7B3", _settings.ShowWidget,
+            on => App.Instance.SetShowWidget(on)));
         entries.Add(MenuFlyout.Toggle("开机自启动", "\uE713", AutoStartService.IsRegistered(),
             on => App.Instance.SetAutoStart(on)));
         entries.Add(MenuFlyout.Toggle("快捷便签", "\uE70F", notes, on => App.Instance.SetQuickNotes(on)));
@@ -882,6 +1197,7 @@ public sealed class CalendarHost : IDisposable
         entries.Add(MenuFlyout.Item("关于「每日」", "\uE946", () => MessageBox.Show(owner,
             "每日 1.0\n\n桌面日历 · 每日日程 · 随手便签\n\n• 点击日期编辑当日日程，悬停预览\n" +
             "• 待定区：先记下来，之后再拖到某一天\n• 拖动日历标题可调整位置\n" +
+            $"• 按 {Hotkey.Describe(_settings.SpotlightHotkey)} 唤出居中日历，再按一次或点空白处关闭\n" +
             "• 日历和普通窗口一样，点一下就置顶；编辑窗/待定区始终在日历之上\n" +
             "• 快捷便签可以关掉：菜单 → 快捷便签\n\n数据保存在：" + AppPaths.DataDir,
             "关于每日", MessageBoxButton.OK, MessageBoxImage.Information)));
@@ -921,6 +1237,17 @@ public sealed class CalendarHost : IDisposable
         }
         catch { }
         _preview?.Close();
+        _hotkey.Dispose();
+        try
+        {
+            _scrim?.Close();
+        }
+        catch { }
+        try
+        {
+            _spotlight?.Close();
+        }
+        catch { }
         foreach (var window in _windows.ToList()) CloseWindow(window);
         _windows.Clear();
     }

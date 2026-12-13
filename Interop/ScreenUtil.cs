@@ -38,4 +38,21 @@ public static class ScreenUtil
         var monitor = Native.MonitorFromPoint(new Native.POINT(x, y), Native.MONITOR_DEFAULTTONEAREST);
         return Native.GetMonitorWorkArea(monitor);
     }
+
+    /// <summary>The monitor a point belongs to, or the primary one when the point is off screen.</summary>
+    public static ScreenInfo MonitorAt(int x, int y)
+    {
+        var monitor = Native.MonitorFromPoint(new Native.POINT(x, y), Native.MONITOR_DEFAULTTONEAREST);
+        var info = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+        if (Native.GetMonitorInfo(monitor, ref info))
+            return new ScreenInfo { Handle = monitor, Bounds = info.rcMonitor, Work = info.rcWork };
+        var list = GetMonitors();
+        if (list.Count > 0) return list[0];
+        return new ScreenInfo
+        {
+            Handle = IntPtr.Zero,
+            Bounds = new Native.RECT { Right = 1920, Bottom = 1080 },
+            Work = new Native.RECT { Right = 1920, Bottom = 1040 }
+        };
+    }
 }

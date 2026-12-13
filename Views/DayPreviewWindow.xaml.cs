@@ -24,6 +24,7 @@ public partial class DayPreviewWindow : Window
     public DayPreviewWindow()
     {
         InitializeComponent();
+        Frost.Attach(Card, this);
         // the "…" row follows the real list height, so it is right no matter how the card was
         // populated (hover, day edited while shown, or rendered off screen for a screenshot)
         SectionScroller.LayoutUpdated += (_, _) => UpdateOverflow();

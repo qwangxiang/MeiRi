@@ -298,6 +298,34 @@ public static class Native
     public const int SM_CYSCREEN = 1;
     [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER bmi,
         int usage, out IntPtr bits, IntPtr section, int offset);
+    [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr dc, int mode);
+    [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h,
+        IntPtr src, int sx, int sy, int sw, int sh, int rop);
+    public const int COLORONCOLOR = 3;
+    public const int HALFTONE = 4;
+
+    // ------------------------------------------------------------------ capture exclusion (frosted glass)
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    public const uint WDA_NONE = 0;
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
+
+    // ------------------------------------------------------------------ global hotkey
+    public const int WM_HOTKEY = 0x0312;
+    public const uint MOD_ALT = 0x0001;
+    public const uint MOD_CONTROL = 0x0002;
+    public const uint MOD_SHIFT = 0x0004;
+    public const uint MOD_WIN = 0x0008;
+    public const uint MOD_NOREPEAT = 0x4000;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+
+    public const uint VK_OEM_3 = 0xC0; // the key left of "1" (tilde / backtick)
+    public const uint VK_F1 = 0x70;
 
     /// <summary>Copies a screen region into a PNG. Returns the file path, or null on failure.</summary>
     public static string? CaptureScreen(int x, int y, int w, int h, string path)

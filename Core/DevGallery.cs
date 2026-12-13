@@ -58,6 +58,9 @@ public static class DevGallery
         Place(scene, Note(), 1055, 545, 430, 300);
         Render(scene, Path.Combine(dir, "hero.png"));
 
+        // ---- the hotkey card, on the blurred screen it brings with it ----
+        Render(SpotlightScene(host, 1600, 900), Path.Combine(dir, "spotlight.png"), frost: false);
+
         // ---- one card per feature, on the same backdrop ----
         Card(dir, "calendar.png", new CalendarWindow(host, host.ViewModel), 384, 402);
         Card(dir, "editor.png", Editor(host, store, today), 452, 640);
@@ -71,12 +74,167 @@ public static class DevGallery
             MenuFlyout.Item("待定区", "\uE8A5", () => { }),
             MenuFlyout.Item("新建便签", "\uE70F", () => { }),
             MenuFlyout.Separator(),
+            MenuFlyout.Toggle("显示桌面日历", "\uE7B3", true, _ => { }),
             MenuFlyout.Toggle("开机自启动", "\uE713", true, _ => { }),
             MenuFlyout.Toggle("快捷便签", "\uE70F", true, _ => { }),
             MenuFlyout.Separator(),
             MenuFlyout.Item("关于「每日」", "\uE946", () => { }),
             MenuFlyout.Item("退出", "\uE7E8", () => { }, danger: true)
         }));
+    }
+
+    /// <summary>The centred card the hotkey brings up, over a blurred copy of the backdrop.</summary>
+    private static Grid SpotlightScene(CalendarHost host, double width, double height)
+    {
+        var scene = Scene(width, height);
+        // the gradient is replaced by a blurred copy of itself: that is what the hotkey puts over
+        // the screen before the card is drawn on top of it
+        var blur = new System.Windows.Shapes.Rectangle
+        {
+            Fill = new ImageBrush(SceneFrost(width, height, FrostKind.Scrim)) { Stretch = Stretch.UniformToFill }
+        };
+        foreach (var background in scene.Children.OfType<System.Windows.Shapes.Rectangle>().ToList())
+            scene.Children.Remove(background);
+        scene.Children.Insert(0, blur);
+        Place(scene, new CalendarWindow(host, host.ViewModel, spotlight: true),
+            width / 2 - 192, height / 2 - 201, 384, 402);
+        return scene;
+    }
+
+    // ---------------------------------------------------------------- frosted glass
+
+    /// <summary>How much smaller than the scene the frost image is — the same quarter the app uses.</summary>
+    private const double FrostDivisor = 4;
+
+    private static readonly System.Collections.Generic.Dictionary<(double, double, FrostKind), BitmapSource> Frosts = new();
+
+    /// <summary>
+    /// A blurred, veiled copy of the rendered backdrop, built with the app's own blur and tint so
+    /// the screenshots show the same glass the app draws.
+    /// </summary>
+    private static BitmapSource SceneFrost(double width, double height, FrostKind kind)
+    {
+        var key = (width, height, kind);
+        if (Frosts.TryGetValue(key, out var cached)) return cached;
+
+        int w = Math.Max(8, (int)Math.Round(width / FrostDivisor));
+        int h = Math.Max(8, (int)Math.Round(height / FrostDivisor));
+        var small = new Grid { Width = w, Height = h };
+        Background(small, w, h);
+        if (kind == FrostKind.Scrim) GhostWindow(small, w, h);
+        small.Measure(new Size(w, h));
+        small.Arrange(new Rect(0, 0, w, h));
+        small.UpdateLayout();
+
+        var bitmap = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(small);
+        var pixels = new byte[w * h * 4];
+        bitmap.CopyPixels(pixels, w * 4, 0);
+        var frost = Frost.Weave(pixels, w, h, kind);
+        Frosts[key] = frost;
+        return frost;
+    }
+
+    private static void Background(Grid small, int w, int h)
+    {
+        small.Children.Add(new System.Windows.Shapes.Rectangle { Fill = Gradient("#E7EEFA", "#F5F0FA", "#DDE8F7") });
+        small.Children.Add(new System.Windows.Shapes.Rectangle
+        {
+            Fill = Glow("#5C7BE0", 0.30, new Point(0.16, 0.10), 0.62)
+        });
+        small.Children.Add(new System.Windows.Shapes.Rectangle
+        {
+            Fill = Glow("#7FC8C2", 0.22, new Point(0.88, 0.86), 0.58)
+        });
+    }
+
+    /// <summary>
+    /// The ghost of a desktop window. Without something to blur, a blurred screen looks exactly
+    /// like a plain gradient and the shot would not show what the hotkey does.
+    /// </summary>
+    private static void GhostWindow(Grid small, int w, int h)
+    {
+        var canvas = new Canvas();
+        small.Children.Add(canvas);
+
+        Add(new Border
+        {
+            Width = w * 0.6,
+            Height = h * 0.72,
+            CornerRadius = new CornerRadius(6),
+            Background = Solid("#FBFCFE"),
+            BorderBrush = Solid("#40304060"),
+            BorderThickness = new Thickness(0.6)
+        }, w * 0.2, h * 0.1);
+        Add(new System.Windows.Shapes.Rectangle { Width = w * 0.15, Height = h * 0.72, Fill = Solid("#22304A") },
+            w * 0.2, h * 0.1);
+        Add(new System.Windows.Shapes.Rectangle
+        {
+            Width = w * 0.3, Height = h * 0.2, Fill = Solid("#5B67E8"), RadiusX = 4, RadiusY = 4
+        }, w * 0.38, h * 0.14);
+        Add(new System.Windows.Shapes.Rectangle
+        {
+            Width = w * 0.18, Height = h * 0.2, Fill = Solid("#E8A33D"), RadiusX = 4, RadiusY = 4
+        }, w * 0.58, h * 0.52);
+
+        string[] rows = { "#1B2233", "#37415A", "#8A96AC", "#1B2233", "#6B7690", "#AEB8CA", "#1B2233", "#37415A" };
+        for (int i = 0; i < rows.Length; i++)
+        {
+            Add(new System.Windows.Shapes.Rectangle
+            {
+                Width = w * (i % 4 == 0 ? 0.26 : 0.34),
+                Height = Math.Max(1, h * 0.018),
+                Fill = Solid(rows[i]),
+                RadiusX = 1,
+                RadiusY = 1
+            }, w * 0.38, h * (0.4 + i * 0.045));
+        }
+
+        void Add(System.Windows.UIElement element, double left, double top)
+        {
+            Canvas.SetLeft(element, left);
+            Canvas.SetTop(element, top);
+            canvas.Children.Add(element);
+        }
+    }
+
+    /// <summary>
+    /// Puts the frost under every card in the scene. The app slices a capture of the desktop it is
+    /// standing on, so the screenshots use the same code path against the rendered backdrop —
+    /// otherwise the documentation would show flat white cards the app no longer draws.
+    /// </summary>
+    private static void ApplyFrost(FrameworkElement root)
+    {
+        double width = root.Width > 0 ? root.Width : root.ActualWidth;
+        double height = root.Height > 0 ? root.Height : root.ActualHeight;
+        if (width <= 0 || height <= 0) return;
+        var frost = SceneFrost(width, height, FrostKind.Card);
+        int hits = 0;
+        foreach (var border in Descendants(root))
+        {
+            if (border is not Border { Name: "Card" } card) continue;
+            var bounds = Visuals.BoundsIn(card, root);
+            if (bounds.IsEmpty || bounds.Width < 8 || bounds.Height < 8)
+            {
+                Log.Write($"gallery frost skip: bounds={bounds}");
+                continue;
+            }
+            card.Background = Frost.Crop(frost, bounds.Left / FrostDivisor, bounds.Top / FrostDivisor,
+                bounds.Width / FrostDivisor, bounds.Height / FrostDivisor);
+            hits++;
+        }
+        Log.Write($"gallery frost applied to {hits} card(s) of {width}x{height}");
+    }
+
+    private static System.Collections.Generic.IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
     }
 
     private static Window Editor(CalendarHost host, DataStore store, DateOnly day)
@@ -252,11 +410,12 @@ public static class DevGallery
         return wrapper;
     }
 
-    private static void Render(Grid root, string path)
+    private static void Render(Grid root, string path, bool frost = true)
     {
         root.Measure(new Size(root.Width, root.Height));
         root.Arrange(new Rect(0, 0, root.Width, root.Height));
         root.UpdateLayout();
+        if (frost) ApplyFrost(root);
 
         var bitmap = new RenderTargetBitmap(
             (int)Math.Round(root.Width * Scale), (int)Math.Round(root.Height * Scale),
@@ -299,4 +458,11 @@ public static class DevGallery
     }
 
     private static Color ColorOf(string hex) => (Color)ColorConverter.ConvertFromString(hex);
+
+    private static SolidColorBrush Solid(string hex)
+    {
+        var brush = new SolidColorBrush(ColorOf(hex));
+        brush.Freeze();
+        return brush;
+    }
 }

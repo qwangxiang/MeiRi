@@ -9,7 +9,7 @@
         TextOptions.TextFormattingMode="Display"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
 
-    <Grid Margin="18">
+    <Grid x:Name="Root" Margin="18">
         <ContentControl Style="{StaticResource CardShadowRing}" />
         <Border x:Name="Card" CornerRadius="18" Background="{StaticResource GlassBrush}"
                 BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1"

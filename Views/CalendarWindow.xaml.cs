@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -16,17 +17,36 @@ public partial class CalendarWindow : Window
     private readonly CalendarHost _host;
     private readonly DispatcherTimer _showTimer;
     private readonly DispatcherTimer _hideTimer;
+    private readonly bool _spotlight;
     private DayCell? _hover;
     private bool _headerDown;
     private bool _headerDragging;
     private bool _dragFrameHooked;
     private Point _headerStart;
 
-    public CalendarWindow(CalendarHost host, CalendarViewModel viewModel)
+    /// <summary>The centred card the hotkey brings up: same calendar, different chrome.</summary>
+    public bool IsSpotlight => _spotlight;
+
+    public CalendarWindow(CalendarHost host, CalendarViewModel viewModel, bool spotlight = false)
     {
         _host = host;
+        _spotlight = spotlight;
         InitializeComponent();
         DataContext = viewModel;
+        if (spotlight)
+        {
+            // the frosted backdrop is a full-screen window of its own, so this card is simply
+            // translucent: the blur behind it is already there to be seen through
+            Topmost = true;
+            ShowActivated = true;
+            Card.Background = new SolidColorBrush(Color.FromArgb(0xC6, 0xFF, 0xFF, 0xFF));
+            // the card is placed by the host, dead centre, so it must not be draggable
+            Header.Cursor = null;
+        }
+        else
+        {
+            Frost.Attach(Card, this);
+        }
 
         SourceInitialized += (_, _) =>
         {
@@ -49,12 +69,73 @@ public partial class CalendarWindow : Window
             _hideTimer.Stop();
             if (_hover is null) _host.HidePreviewNow();
         };
+        if (spotlight)
+        {
+            PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape) return;
+                e.Handled = true;
+                _host.HideSpotlight();
+            };
+        }
+    }
+
+    // ------------------------------------------------------------------ spotlight show / hide
+
+    private ScaleTransform? _scale;
+
+    /// <summary>
+    /// The card fade/shrink pair that makes the hotkey feel like a pop-up and not like a window
+    /// being created. Both animations are short on purpose: anything longer reads as slow.
+    /// </summary>
+    public void PlayEnter()
+    {
+        _scale ??= new ScaleTransform(1, 1);
+        Root.RenderTransformOrigin = new Point(0.5, 0.5);
+        Root.RenderTransform = _scale;
+        Root.Opacity = 0;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        Root.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
+        var grow = new DoubleAnimation(0.972, 1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease };
+        _scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+        _scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+    }
+
+    public void PlayExit(Action done)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(95)) { EasingFunction = ease };
+        fade.Completed += (_, _) => done();
+        Root.BeginAnimation(OpacityProperty, fade);
+        if (_scale is not null)
+        {
+            var shrink = new DoubleAnimation(1, 0.985, TimeSpan.FromMilliseconds(95)) { EasingFunction = ease };
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
+        }
+    }
+
+    /// <summary>Puts the card back at full size and full opacity, animations dropped.</summary>
+    public void ResetAnimation()
+    {
+        Root.BeginAnimation(OpacityProperty, null);
+        Root.Opacity = 1;
+        if (_scale is null) return;
+        const double one = 1;
+        _scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        _scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        _scale.ScaleX = one;
+        _scale.ScaleY = one;
     }
 
     public IntPtr Handle => WindowEffects.Handle(this);
 
     /// <summary>Anchor for the flyout menu (used by the diagnostics probe).</summary>
     internal FrameworkElement MenuAnchor => MenuButton;
+
+    /// <summary>Diagnostics: the card, so a selftest can check what its background is.</summary>
+    internal Border CardElement => Card;
 
     private void OnStateChanged(object? sender, EventArgs e)
     {
@@ -99,6 +180,7 @@ public partial class CalendarWindow : Window
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left) return;
+        if (_spotlight) return;
         if (IsInsideButton(e.OriginalSource)) return;
         _headerDown = true;
         _headerDragging = false;

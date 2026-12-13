@@ -17,13 +17,18 @@ public partial class BacklogWindow : Window
 {
     private readonly CalendarHost _host;
     private readonly DataStore _store;
+    private readonly WindowMover _mover = new();
     private bool _closingForShutdown;
+    private bool _headerDown;
+    private bool _dragging;
+    private Point _headerStart;
 
     public BacklogWindow(CalendarHost host, DataStore store)
     {
         _host = host;
         _store = store;
         InitializeComponent();
+        Frost.Attach(Card, this);
 
         Board = new TaskBoard(host, store);
         BoardHost.Content = Board;
@@ -100,6 +105,49 @@ public partial class BacklogWindow : Window
     private void OnBacklogChanged(object? sender, EventArgs e) => UpdateHeader();
 
     private void OnDayChanged(object? sender, DateOnly date) => UpdateHeader();
+
+    // ------------------------------------------------------------------ dragging the card
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || _headerDown) return;
+        if (Visuals.IsInsideInteractive(e.OriginalSource)) return;
+        _headerDown = true;
+        _dragging = false;
+        _headerStart = e.GetPosition(this);
+        _mover.Begin(this);
+        Header.CaptureMouse();
+    }
+
+    private void Header_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_headerDown) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndHeaderDrag();
+            return;
+        }
+        var p = e.GetPosition(this);
+        if (!_dragging)
+        {
+            if (Math.Abs(p.X - _headerStart.X) + Math.Abs(p.Y - _headerStart.Y) < 4) return;
+            _dragging = true;
+        }
+        _mover.Update();
+    }
+
+    private void Header_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => EndHeaderDrag();
+
+    private void EndHeaderDrag()
+    {
+        if (!_headerDown) return;
+        _headerDown = false;
+        bool moved = _dragging;
+        _dragging = false;
+        _mover.End();
+        if (Header.IsMouseCaptured) Header.ReleaseMouseCapture();
+        if (moved) _host.CardMoved(this);
+    }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Hide();
 

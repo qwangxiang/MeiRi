@@ -22,6 +22,7 @@ public partial class QuickNoteWindow : Window
     private bool _dragging;
     private Point _headerStart;
     private QuickNoteWindow? _mergeTarget;
+    private bool _pinned;
 
     private bool _frameHooked;
     private int _lastFrameTick;
@@ -34,6 +35,7 @@ public partial class QuickNoteWindow : Window
         Group = group;
         InitializeComponent();
         DataContext = group;
+        Frost.Attach(Card, this);
 
         // the window title ends up in the taskbar caption; refreshing it on every keystroke makes
         // some IMEs restart their composition context, so it is debounced instead
@@ -64,7 +66,10 @@ public partial class QuickNoteWindow : Window
             _titleTimer.Stop();
             _manager.NotifyClosed(this);
         };
-        Activated += (_, _) => WindowEffects.RaiseWithoutActivation(this);
+        Activated += (_, _) =>
+        {
+            if (!_pinned) WindowEffects.RaiseWithoutActivation(this);
+        };
         StateChanged += OnStateChanged;
         AttachClipboard();
         AttachCounter();
@@ -184,10 +189,38 @@ public partial class QuickNoteWindow : Window
         return count;
     }
 
+    // ------------------------------------------------------------------ pin on top
+
+    /// <summary>
+    /// A pinned note stays above every other window until it is unpinned; an unpinned one keeps
+    /// behaving like the rest of the app and only comes forward when it is clicked.
+    /// </summary>
+    private void Pin_Click(object sender, RoutedEventArgs e)
+    {
+        SetPinned(!_pinned);
+        ShowToast(_pinned ? "已置顶" : "已取消置顶");
+        e.Handled = true;
+    }
+
+    public void SetPinned(bool pinned)
+    {
+        _pinned = pinned;
+        Topmost = pinned;
+        // E840 is the pin, E77A the pin with a badge: the same pair Windows uses for "pin" /
+        // "unpin", which is what the button does
+        PinButton.Content = pinned ? "\uE77A" : "\uE840";
+        PinButton.ToolTip = pinned ? "取消置顶" : "置顶显示";
+        PinButton.Foreground = pinned
+            ? (Brush)FindResource("AccentBrush")
+            : (Brush)FindResource("TextSecondaryBrush");
+    }
+
+    internal bool IsPinned => _pinned;
+
     private void OnStateChanged(object? sender, EventArgs e)
     {
         if (WindowState != WindowState.Normal) return;
-        WindowEffects.RaiseWithoutActivation(this);
+        if (!_pinned) WindowEffects.RaiseWithoutActivation(this);
         FocusEditor();
     }
 
@@ -195,7 +228,7 @@ public partial class QuickNoteWindow : Window
     public void BringToFront()
     {
         WindowEffects.ForceForeground(this);
-        WindowEffects.RaiseWithoutActivation(this);
+        if (!_pinned) WindowEffects.RaiseWithoutActivation(this);
     }
 
     public void FocusEditor()

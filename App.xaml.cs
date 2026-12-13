@@ -88,6 +88,21 @@ public partial class App : Application
             return;
         }
 
+        // dev only: copy a screen region to a PNG, even while the real app is running
+        if (e.Args.Length > 1 && e.Args[0] == "--grab")
+        {
+            var parts = e.Args[1].Split(',');
+            if (parts.Length == 5
+                && int.TryParse(parts[0], out int gx) && int.TryParse(parts[1], out int gy)
+                && int.TryParse(parts[2], out int gw) && int.TryParse(parts[3], out int gh))
+            {
+                var path = Native.CaptureScreen(gx, gy, gw, gh, parts[4]);
+                Log.Write($"grab {parts[1]} -> {path ?? "failed"}");
+            }
+            Shutdown();
+            return;
+        }
+
         _mutex = new Mutex(true, @"Global\MeiRi.SingleInstance", out bool isFirst);
         if (!isFirst)
         {
@@ -120,6 +135,11 @@ public partial class App : Application
             Log.Write($"loaded {Store.DayCount} day(s) in {load.Elapsed.TotalMilliseconds:F1} ms");
 
             AutoStartService.Apply(Settings.AutoStart);
+
+            // the frosted glass is a capture of the desktop, so it is taken before anything of
+            // this app is on screen (the capture would otherwise photograph our own cards)
+            Frost.CaptureNow();
+            Frost.Start();
 
             Notes = new QuickNoteManager { Enabled = Settings.QuickNotes };
             Calendar = new CalendarHost(Store, Settings);
@@ -156,6 +176,7 @@ public partial class App : Application
             if (e.Args.Contains("--ui")) DevUi.Run(Calendar, Store, Notes, Settings, ShutdownApp);
             if (e.Args.Contains("--clip")) DevClip.Run(Notes, ShutdownApp);
             if (e.Args.Contains("--resize")) DevResize.Run(Notes, ShutdownApp);
+            if (e.Args.Contains("--glass")) DevGlass.Run(Calendar, Notes, ShutdownApp);
             if (e.Args.Contains("--hold")) DevProbe.Hold(Calendar, Store, !e.Args.Contains("--nopreview"), ShutdownApp);
             if (e.Args.Contains("--frames")) DevLab.Interactions(Calendar, Store, ShutdownApp);
             Log.Write($"startup complete in {startup.ElapsedMilliseconds} ms");
@@ -251,6 +272,12 @@ public partial class App : Application
         Settings.AutoStart = enabled;
         AutoStartService.Apply(enabled);
         SettingsService.Save(Settings);
+    }
+
+    /// <summary>Shows or hides the desktop calendar; the hotkey keeps working either way.</summary>
+    public void SetShowWidget(bool visible)
+    {
+        Calendar?.SetWidgetVisible(visible);
     }
 
     /// <summary>Turns the quick-note feature on or off; existing notes are closed when it goes off.</summary>

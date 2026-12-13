@@ -75,6 +75,8 @@ public static class DevResize
                                 press.Y + (int)Math.Round(dy * progress));
                             break;
                         }
+                        // one extra tick so the last move is delivered before the release
+                        if (tick == Steps + 1) break;
                         Native.mouse_event(Native.MOUSEEVENTF_LEFTUP, 0, 0, 0, IntPtr.Zero);
                         if (CheckCase()) passed++;
                         phase = 2;
@@ -114,17 +116,30 @@ public static class DevResize
             Native.SetCursorPos(press.X, press.Y);
             var under = Native.WindowFromPoint(press);
             Native.GetWindowThreadProcessId(under, out uint pid);
+            Native.GetWindowRect(under, out var underRect);
+            Native.GetCursorPos(out var actual);
+            var local = window.PointFromScreen(new System.Windows.Point(press.X, press.Y));
+            var hit = window.InputHitTest(local) as System.Windows.DependencyObject;
+            string hitName = hit switch
+            {
+                System.Windows.FrameworkElement fe => $"{fe.GetType().Name}#{fe.Name} tag={fe.Tag}",
+                null => "null",
+                _ => hit.GetType().Name
+            };
             Native.mouse_event(Native.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, IntPtr.Zero);
             Log.Write($"resize#{name} press={press.X},{press.Y} ours={under == hwnd || pid == Environment.ProcessId} " +
-                      $"rect={before.Left},{before.Top} {before.Width}x{before.Height}");
+                      $"rect={before.Left},{before.Top} {before.Width}x{before.Height} " +
+                      $"same={under == hwnd} cursor={actual.X},{actual.Y} local={local.X:F1},{local.Y:F1} " +
+                      $"hit={hitName}");
             phase = 1;
             tick = 0;
         }
 
-        // the press point sits two physical pixels inside the card, which is where the grips are
+        // the press point sits a few physical pixels inside the card, which is where the grips are:
+        // the card's own one-pixel border eats the first one, so this has to clear it
         Native.POINT Anchored(Native.RECT r, int sx, int sy) => new(
-            sx < 0 ? r.Left + inset + 2 : sx > 0 ? r.Right - inset - 2 : r.Left + r.Width / 2,
-            sy < 0 ? r.Top + inset + 2 : sy > 0 ? r.Bottom - inset - 2 : r.Top + r.Height / 2);
+            sx < 0 ? r.Left + inset + 4 : sx > 0 ? r.Right - inset - 4 : r.Left + r.Width / 2,
+            sy < 0 ? r.Top + inset + 4 : sy > 0 ? r.Bottom - inset - 4 : r.Top + r.Height / 2);
 
         bool CheckCase()
         {

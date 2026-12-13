@@ -13,20 +13,26 @@ using MeiRi.Services;
 namespace MeiRi.Views;
 
 /// <summary>
-/// The per-day editor. It is anchored to the day cell it was opened from — it cannot be
-/// dragged, and it follows the calendar when the calendar is moved.
+/// The per-day editor. It starts out beside the day cell it was opened from, follows the calendar
+/// when that moves, and can be dragged by its header to wherever the user wants it — the offset it
+/// was dragged to is remembered and the calendar keeps dragging it along from there.
 /// </summary>
 public partial class DayEditorWindow : Window
 {
     private readonly CalendarHost _host;
     private readonly DataStore _store;
+    private readonly WindowMover _mover = new();
     private bool _closingForShutdown;
+    private bool _headerDown;
+    private bool _dragging;
+    private Point _headerStart;
 
     public DayEditorWindow(CalendarHost host, DataStore store)
     {
         _host = host;
         _store = store;
         InitializeComponent();
+        Frost.Attach(Card, this);
 
         Board = new TaskBoard(host, store);
         BoardHost.Content = Board;
@@ -126,6 +132,49 @@ public partial class DayEditorWindow : Window
         DayOfWeek.Saturday => "星期六",
         _ => "星期日"
     };
+
+    // ------------------------------------------------------------------ dragging the card
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || _headerDown) return;
+        if (Visuals.IsInsideInteractive(e.OriginalSource)) return;
+        _headerDown = true;
+        _dragging = false;
+        _headerStart = e.GetPosition(this);
+        _mover.Begin(this);
+        Header.CaptureMouse();
+    }
+
+    private void Header_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_headerDown) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            EndHeaderDrag();
+            return;
+        }
+        var p = e.GetPosition(this);
+        if (!_dragging)
+        {
+            if (Math.Abs(p.X - _headerStart.X) + Math.Abs(p.Y - _headerStart.Y) < 4) return;
+            _dragging = true;
+        }
+        _mover.Update();
+    }
+
+    private void Header_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => EndHeaderDrag();
+
+    private void EndHeaderDrag()
+    {
+        if (!_headerDown) return;
+        _headerDown = false;
+        bool moved = _dragging;
+        _dragging = false;
+        _mover.End();
+        if (Header.IsMouseCaptured) Header.ReleaseMouseCapture();
+        if (moved) _host.CardMoved(this);
+    }
 
     // ------------------------------------------------------------------ commands
 

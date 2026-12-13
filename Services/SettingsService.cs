@@ -15,11 +15,35 @@ public sealed class Settings
 
     /// <summary>Quick notes (taskbar double click / menu entry). Off means the whole feature is off.</summary>
     public bool QuickNotes { get; set; } = true;
+
+    /// <summary>
+    /// Whether the desktop calendar is on screen. The hotkey still works when it is off, and the
+    /// centred card can bring it back.
+    /// </summary>
+    public bool ShowWidget { get; set; } = true;
+
+    /// <summary>Combo that brings up the centred calendar, e.g. "Ctrl+`". Empty disables it.</summary>
+    public string SpotlightHotkey { get; set; } = "Ctrl+`";
+
+    // the day card and the backlog remember where the user dragged them, as an offset from the
+    // calendar window they were opened from
+    public bool HasEditorPos { get; set; }
+    public double EditorX { get; set; }
+    public double EditorY { get; set; }
+    public bool HasBacklogPos { get; set; }
+    public double BacklogX { get; set; }
+    public double BacklogY { get; set; }
 }
 
 public static class SettingsService
 {
-    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+    // the settings file is meant to be read and edited by hand, so it must not come out with
+    // "Ctrl\u002B\u0060" where the user wrote a hotkey
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     public static Settings Load()
     {

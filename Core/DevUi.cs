@@ -400,10 +400,26 @@ public static class DevUi
     private static void Click(int x, int y)
     {
         Native.SetCursorPos(x, y);
-        Pump();
+        Settle();
         Native.mouse_event(Native.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, IntPtr.Zero);
-        Pump();
+        Settle();
         Native.mouse_event(Native.MOUSEEVENTF_LEFTUP, 0, 0, 0, IntPtr.Zero);
+        Settle();
+    }
+
+    /// <summary>
+    /// Synthetic input goes through the real message queue, and one dispatcher pass is not always
+    /// enough for WPF to finish the hit test, the capture change and the routed event: a click read
+    /// back one line later then looks like it did nothing. Three passes with a frame of slack each
+    /// makes the check deterministic.
+    /// </summary>
+    private static void Settle()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            Pump();
+            System.Threading.Thread.Sleep(8);
+        }
         Pump();
     }
 

@@ -18,8 +18,10 @@ Windows 10 / 11 · C# 12 · .NET 8 · WPF · 零第三方依赖
 > **English** — MeiRi is a small calendar that lives on your Windows desktop. Each day is
 > shaded by how many tasks you finished (like a GitHub contribution graph), a click opens that
 > day's tasks with groups and notes, unscheduled work waits in a backlog you can drag onto a
-> date, and double-clicking the taskbar pops up a sticky note. C# 12 / .NET 8 / WPF, no
-> third-party packages, ~55 MB private memory and 0 % CPU when idle.
+> date, and double-clicking the taskbar pops up a sticky note. A global hotkey (`Ctrl+`` `)
+> blurs the whole screen and drops the calendar in the middle of it. The cards are real frosted
+> glass: each one samples the desktop behind it, blurs it and paints it. C# 12 / .NET 8 / WPF,
+> no third-party packages, ~55 MB private memory and 0 % CPU when idle.
 
 ## 它是什么
 
@@ -29,6 +31,8 @@ Windows 10 / 11 · C# 12 · .NET 8 · WPF · 零第三方依赖
 - **一眼看懂**：哪天做了多少事，颜色深浅直接画在日期上。
 - **点开就记**：`Enter` 保存、`Ctrl+Enter` 换行，改措辞不会误删完成状态。
 - **随手就写**：双击任务栏空白处，弹出一张便签，写完关掉不留痕迹。
+- **一秒唤出**：`Ctrl+\`` 让整屏虚化，日历落在正中央；再按一次收起。
+- **磨砂玻璃**：卡片半透明，背后那片桌面会被模糊后透上来，而不是一块死白。
 
 ## 截图
 
@@ -43,13 +47,17 @@ Windows 10 / 11 · C# 12 · .NET 8 · WPF · 零第三方依赖
     <td align="center"><img src="docs/images/preview-more.png" width="320"><br/>
       <sub><b>悬浮预览</b> · 鼠标停在某天即可看当天安排，放不下用 <code>···</code> 提示</sub></td>
     <td align="center"><img src="docs/images/note.png" width="320"><br/>
-      <sub><b>随手便签</b> · 双击任务栏弹出，多栏、可合并，左下角实时字数</sub></td>
+      <sub><b>随手便签</b> · 双击任务栏弹出，多栏、可合并，可一键置顶</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/images/backlog.png" width="320"><br/>
       <sub><b>待定区</b> · 还没排期的先放这里，拖到日历某天即完成排期</sub></td>
     <td align="center"><img src="docs/images/menu.png" width="240"><br/>
       <sub><b>菜单</b> · 自绘玻璃卡片，和整体风格一致</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/images/spotlight.png" width="680"><br/>
+      <sub><b>快捷唤出</b> · 一键把整屏磨砂虚化，日历出现在屏幕正中央，操作与桌面那块完全一样</sub></td>
   </tr>
 </table>
 
@@ -65,7 +73,11 @@ Windows 10 / 11 · C# 12 · .NET 8 · WPF · 零第三方依赖
 - **悬浮预览**：鼠标停在某天，右上角对齐鼠标弹出当日摘要；纯只读、点击穿透、不显示滚动条。
 - **待定区**：未排期的任务先放这里，拖到日历某天即排期，反向拖回去也成立。
 - **拖拽**：同类别排序、跨类别移动、拖到日历换日期，全程有玻璃浮卡、插入指示线与落点高亮。
-- **随手便签**：双击任务栏空白处弹出；多栏标签、可拖拽合并，拖四边或四角就能改大小，复制/剪切/粘贴与系统行为一致。
+- **随手便签**：双击任务栏空白处弹出；多栏标签、可拖拽合并，拖四边或四角就能改大小，复制/剪切/粘贴与系统行为一致；点标题栏左侧的图钉可把它钉在最上层，再点一次取消。
+- **磨砂玻璃**：每张卡片背后都真的有一片模糊的桌面——取当前显示器画面、缩小、高斯模糊、压一层白，所以换壁纸、换位置，透出来的颜色也跟着变。
+- **快捷唤出**：`Ctrl+\`` 把当前屏幕磨砂虚化，日历落在屏幕正中；在它上面点一天、翻月、开待定区都和桌面那块一样，再按一次（或点空白处、按 `Esc`）收起。
+- **桌面日历可以收起来**：菜单里的「显示桌面日历」在两处都能关——桌面日历自己，和快捷键唤出的那块；收起后快捷键照样能用。
+- **编辑窗与待定区可拖动**：拖动它们的标题栏就能挪到顺手的位置，位置以相对日历的偏移记住，之后拖日历它们跟着走。
 - **开机自启**：首次运行自动登记（`HKCU\…\Run`），菜单里可随时关掉。
 
 ## 快速开始
@@ -113,9 +125,13 @@ dotnet publish -c Release -r win-x64 --self-contained true -o app-standalone
 | 换行 | `Ctrl+Enter` |
 | 看当天摘要 | 鼠标悬停在某一天上 |
 | 打开待定区 | 日历标题旁的 `待定` |
+| 唤出居中日历 | `Ctrl+\``，再按一次 / `Esc` / 点空白处收起 |
+| 收起桌面日历 | 菜单 →「显示桌面日历」（快捷键唤出的那块菜单里也有） |
 | 新建便签 | 双击任务栏空白处（可在菜单里关闭此功能） |
+| 置顶便签 | 便签标题栏的图钉，再点取消 |
 | 缩放便签 | 拖便签的任意一边或任意一个角 |
 | 移动日历 | 按住顶部月份区域拖动 |
+| 移动编辑窗 / 待定区 | 按住它们的标题栏拖动，位置会被记住 |
 | 打开菜单 / 退出 | 右上角 `⋯` 或右键日历 |
 
 完整说明见 **[使用指南](docs/guide.md)**。
@@ -129,12 +145,12 @@ dotnet publish -c Release -r win-x64 --self-contained true -o app-standalone
 ## 项目结构
 
 ```
-Core\          剪贴板、窗口效果、菜单浮窗、开发自检
+Core\          剪贴板、窗口效果、磨砂玻璃、全局热键、菜单浮窗、开发自检
 Interop\       Win32 / 任务栏 / 虚拟桌面 / 显示器
 Models\        DayData、TodoItem、Category
-Services\      数据存储、设置、便签管理、全局鼠标钩子
+Services\      数据存储、设置、便签管理、全局鼠标钩子、日历宿主
 ViewModels\    日历视图模型
-Views\         日历、日程编辑、待定区、悬浮预览、便签
+Views\         日历、日程编辑、待定区、悬浮预览、便签、磨砂背板
 Theme\         配色、控件样式、玻璃卡片
 docs\          使用指南、设计笔记、截图
 ```
@@ -151,6 +167,7 @@ docs\          使用指南、设计笔记、截图
 | `--shot <目录>` | 把各窗口离屏渲染成 PNG |
 | `--gallery <目录>` | 用内置假数据重新生成 README 里的截图（2 倍分辨率） |
 | `--ui` | 用合成鼠标/键盘逐项自检交互，并存抓屏 |
+| `--glass` | 核对磨砂玻璃、快捷键唤出、隐藏桌面日历、卡片拖动与便签置顶，并计量开合动画的帧时间 |
 | `--resize` | 用合成鼠标逐条拖便签的 8 个缩放热区，比对尺寸与位置 |
 | `--clip` | 反复 `Ctrl+X`，验证剪切不会半成功、粘贴后光标位置与字数 |
 | `--typing` | 量便签每次按键与每帧的耗时 |
@@ -163,7 +180,10 @@ docs\          使用指南、设计笔记、截图
 - 便签是临时草稿，**关闭后不保留**（按「清空」也不会留副本）。
 - 日历是普通窗口，被其他窗口盖住时点一下回到最前，不再常驻桌面底层。
 - 悬浮预览按设计只给一眼：日期、类别、每条日程一行，**不显示备注**。
-- 日程编辑窗与待定区依附日历，不能自由拖动。
+- 磨砂玻璃是取屏幕上的一帧再做模糊，所以桌面在动的时候（比如放视频）背后那层会停在上一帧，
+  卡片每次出现或拖动停下时会刷新。
+- 编辑窗与待定区的位置按「相对日历的像素偏移」记住，换分辨率或缩放比例后会被夹回可见区域内。
+- 快捷键默认 `Ctrl+\``，可以在 `Data\settings.json` 里把 `SpotlightHotkey` 改成别的组合。
 - 数据为单文件全量保存，适合个人日程量级（数万条以内无压力）。
 
 ## 许可证

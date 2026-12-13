@@ -18,7 +18,10 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
-                <Border Padding="20,14,12,4" Background="Transparent">
+                <Border x:Name="Header" Padding="20,14,12,4" Background="Transparent" Cursor="SizeAll"
+                        MouseLeftButtonDown="Header_MouseLeftButtonDown"
+                        MouseMove="Header_MouseMove"
+                        MouseLeftButtonUp="Header_MouseLeftButtonUp">
                     <Grid>
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">
