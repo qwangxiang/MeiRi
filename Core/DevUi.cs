@@ -42,15 +42,29 @@ public static class DevUi
         settings.ShowPreview = true;
 
         var today = DateOnly.FromDateTime(DateTime.Today);
-        var longDate = new DateOnly(2026, 12, 9);
-        var shortDate = new DateOnly(2026, 12, 10);
-        var editDate = new DateOnly(2026, 12, 11);
+        // a screen capture landing between two synthetic clicks is noise in this test
+        Frost.Paused = true;
+        // Test dates live far in the future on purpose. They used to be a few days behind today,
+        // which is exactly where real days are: clearing "the test day" at the end of the run then
+        // deleted whatever the user had written there.
+        var longDate = new DateOnly(2099, 1, 9);
+        var shortDate = new DateOnly(2099, 1, 10);
+        var editDate = new DateOnly(2099, 1, 11);
 
         var longDay = store.GetOrCreate(longDate);
         var shortDay = store.GetOrCreate(shortDate);
         var editDay = store.GetOrCreate(editDate);
         // a previous run that was killed before it cleaned up must not stack up test data
         foreach (var day in new[] { longDay, shortDay, editDay }) Prepare(day);
+        var foreign = new[] { longDay, shortDay, editDay }.FirstOrDefault(d => !d.IsEmpty);
+        if (foreign is not null)
+        {
+            // never clear a day that holds something the test did not write
+            Log.Write($"ui# refused: {foreign.Date:yyyy-MM-dd} already has content that is not mine");
+            done();
+            return;
+        }
+        Log.Write($"ui# test days {longDate:yyyy-MM-dd} {shortDate:yyyy-MM-dd} {editDate:yyyy-MM-dd}");
 
         // 18 long tasks: more than the card can show, so the "…" strip must appear
         var longCat = new Category { Title = "验证用类别" };
@@ -75,6 +89,7 @@ public static class DevUi
 
         DayEditorWindow? editor = null;
         FrameworkElement? rowEl = null;
+        bool _deferredTextChecks = false;
         int step = 0;
         int noteLength = 0;
 
@@ -108,6 +123,9 @@ public static class DevUi
                         // another app may own the pixels next to the calendar: raise the card first,
                         // otherwise the synthetic clicks land on that app instead of the board
                         WindowEffects.ForceForeground(editor);
+                        // a fixed spot, so the click geometry below does not depend on where the
+                        // pointer happened to be when the card opened
+                        WindowEffects.SetPhysicalPosition(editor, 700, 80);
                         Pump();
                         Native.GetWindowRect(WindowEffects.Handle(editor), out var er);
                         Log.Write($"ui#2 editor=[{er.Left},{er.Top} {er.Width}x{er.Height}] " +
@@ -160,13 +178,21 @@ public static class DevUi
                         }
                         var c = Center(ScreenRect(textEl));
                         Click((int)c.X, (int)c.Y);
-                        Log.Write($"ui#5 click task text: editing={first.IsEditingText} done={first.IsDone} " +
-                                  $"categorySelected={editCat.IsSelected} (want editing=True, done/cat untouched)");
+                        // read on the next step: entering edit mode may be queued below Input
+                        // priority, and a read in the same tick then reports false
+                        _deferredTextChecks = true;
                         break;
                     }
 
                     case 6:
                     {
+                        if (_deferredTextChecks)
+                        {
+                            _deferredTextChecks = false;
+                            Log.Write($"ui#5 click task text: editing={first.IsEditingText} done={first.IsDone} " +
+                                      $"categorySelected={editCat.IsSelected} " +
+                                      $"(want editing=True, done/cat untouched)");
+                        }
                         first.IsEditingText = false;
                         var tick = rowEl is null ? null : FindNamed(rowEl, "Tick") as FrameworkElement;
                         if (tick is null)

@@ -277,6 +277,7 @@ public sealed class DataStore : IDisposable
     {
         try
         {
+            DailySnapshot();
             var tmp = _path + ".tmp";
             File.WriteAllBytes(tmp, data);
             if (File.Exists(_path))
@@ -287,6 +288,34 @@ public sealed class DataStore : IDisposable
         catch (Exception ex)
         {
             Log.Write("save failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Keeps one copy of the file per day, taken before the first write of that day: a schedule
+    /// that was emptied by a mistake can then be restored up to a day back instead of not at all.
+    /// The last 30 days are kept.
+    /// </summary>
+    private void DailySnapshot()
+    {
+        try
+        {
+            if (!File.Exists(_path)) return;
+            var dir = Path.Combine(Path.GetDirectoryName(_path) ?? ".", "backup");
+            Directory.CreateDirectory(dir);
+            var target = Path.Combine(dir, $"schedule-{DateTime.Now:yyyy-MM-dd}.dat");
+            if (!File.Exists(target)) File.Copy(_path, target);
+            // prune: keep the newest 30, so a long-running install does not grow forever
+            var files = new DirectoryInfo(dir).GetFiles("schedule-*.dat");
+            if (files.Length <= 30) return;
+            foreach (var file in files.OrderByDescending(f => f.Name).Skip(30))
+            {
+                try { file.Delete(); } catch { /* best effort */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("daily snapshot failed: " + ex.Message);
         }
     }
 

@@ -140,6 +140,8 @@ dotnet publish -c Release -r win-x64 --self-contained true -o app-standalone
 
 - 全部数据放在程序目录的 `Data\` 里：`schedule.dat`（日程，紧凑二进制，原子写入 + `.bak` 备份）、
   `settings.json`（设置）、`meiri.log`（运行日志）。
+- 每天第一次保存前会把当天的文件快照到 `Data\backup\schedule-YYYY-MM-DD.dat`，保留最近 30 天，
+  万一哪天误删了内容，把对应的快照复制回 `schedule.dat` 即可（先退出程序）。
 - **不联网、无遥测、无账号**。删掉 `Data\` 就是清空重来。
 
 ## 项目结构

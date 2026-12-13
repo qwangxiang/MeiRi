@@ -75,6 +75,9 @@ public static class Frost
     public static int BuildCount { get; private set; }
     public static string? LastError { get; private set; }
 
+    /// <summary>Dev switch: stop taking captures, so a synthetic-input selftest measures only input.</summary>
+    public static bool Paused;
+
     /// <summary>
     /// Recaptures when the cached frost has gone stale. There is no timer behind this: a desktop
     /// widget that paints a frozen photograph of the desktop does not need to keep it live, and an
@@ -83,6 +86,7 @@ public static class Frost
     /// </summary>
     public static void EnsureFresh()
     {
+        if (Paused) return;
         if (Environment.TickCount64 - Interlocked.Read(ref _lastCapture) < AutoFreshMs) return;
         Refresh(ifVisible: false);
     }
@@ -90,7 +94,7 @@ public static class Frost
     /// <summary>Recaptures every monitor, on a worker thread.</summary>
     public static void Refresh(bool ifVisible)
     {
-        if (_capturing) return;
+        if (Paused || _capturing) return;
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null) return;
         if (!dispatcher.CheckAccess())
