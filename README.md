@@ -21,7 +21,7 @@ Windows 10 / 11 · C# 12 · .NET 8 · WPF · 零第三方依赖
 > date, and double-clicking the taskbar pops up a sticky note. A global hotkey (`Ctrl+`` `)
 > blurs the whole screen and drops the calendar in the middle of it. The cards are real frosted
 > glass: each one samples the desktop behind it, blurs it and paints it. C# 12 / .NET 8 / WPF,
-> no third-party packages, ~55 MB private memory and 0 % CPU when idle.
+> no third-party packages, ~115 MB private memory and no timers of its own when idle.
 
 ## 它是什么
 

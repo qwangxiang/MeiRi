@@ -61,27 +61,29 @@ public static class Frost
     /// <summary>Radius of the blur, in frost pixels (1/4 of a device pixel each).</summary>
     private const int BlurRadius = 6;
 
+    /// <summary>How long a capture keeps counting as current for the automatic refreshes.</summary>
+    private const int AutoFreshMs = 3000;
+
     private static readonly object Gate = new();
     private static readonly Dictionary<IntPtr, FrostLayer> Layers = new();
     private static readonly List<FrostCard> Attached = new();
-    private static DispatcherTimer? _timer;
     private static bool _capturing;
+    private static long _lastCapture;
 
     /// <summary>Kept for diagnostics: how long the last capture + blur took.</summary>
     public static long LastBuildMs { get; private set; }
     public static int BuildCount { get; private set; }
     public static string? LastError { get; private set; }
 
-    /// <summary>Starts the slow refresh loop; the first capture is taken right away.</summary>
-    public static void Start()
+    /// <summary>
+    /// Recaptures when the cached frost has gone stale. There is no timer behind this: a desktop
+    /// widget that paints a frozen photograph of the desktop does not need to keep it live, and an
+    /// idle app that grabs the screen every few seconds costs real CPU. The triggers are the
+    /// moments where it shows — a card appearing, a card that just stopped moving, the hotkey.
+    /// </summary>
+    public static void EnsureFresh()
     {
-        _timer ??= new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
-        {
-            Interval = TimeSpan.FromMilliseconds(2500)
-        };
-        if (_timer.IsEnabled) return;
-        _timer.Tick += (_, _) => Refresh(ifVisible: true);
-        _timer.Start();
+        if (Environment.TickCount64 - Interlocked.Read(ref _lastCapture) < AutoFreshMs) return;
         Refresh(ifVisible: false);
     }
 
@@ -140,6 +142,14 @@ public static class Frost
         RefreshAllCards();
     }
 
+    /// <summary>Throws the cache away and captures again — used when the display setup changed.</summary>
+    public static void Reset()
+    {
+        lock (Gate) Layers.Clear();
+        Interlocked.Exchange(ref _lastCapture, 0);
+        Refresh(ifVisible: false);
+    }
+
     private static bool AnyWindowVisible()
     {
         foreach (Window window in Application.Current.Windows)
@@ -184,6 +194,7 @@ public static class Frost
         }
         LastBuildMs = watch.ElapsedMilliseconds;
         BuildCount++;
+        Interlocked.Exchange(ref _lastCapture, Environment.TickCount64);
         RefreshAllCards();
     }
 
@@ -365,7 +376,10 @@ public static class Frost
             pixels[i + 2] = (byte)(source[i + 2] + (tint[0] - source[i + 2]) * veil);
             pixels[i + 3] = 255;
         }
-        var bitmap = BitmapSource.Create(width, height, half, half, PixelFormats.Bgra32, null, pixels, width * 4);
+        var bitmap = new WriteableBitmap(width, height, half, half, PixelFormats.Bgra32, null);
+        // writes into the bitmap's own buffer: the array above is ours and can be collected, which
+        // matters because every monitor keeps two of these alive for the whole session
+        bitmap.WritePixels(new Int32Rect(0, 0, width, height), pixels, width * 4, 0);
         bitmap.Freeze();
         return bitmap;
     }
@@ -531,13 +545,19 @@ internal sealed class FrostCard
         _settle.Tick += (_, _) =>
         {
             _settle.Stop();
+            // a card that just stopped moving is over a desktop that may have changed underneath
+            Frost.EnsureFresh();
             Update();
         };
         window.LocationChanged += (_, _) => Delay();
         window.SizeChanged += (_, _) => Delay();
         window.IsVisibleChanged += (_, _) =>
         {
-            if (window.IsVisible) Update();
+            if (!window.IsVisible) return;
+            // this is the moment the frost is looked at, so it is the moment to notice the desktop
+            // has moved on (rate limited inside Frost)
+            Frost.EnsureFresh();
+            Update();
         };
         card.Loaded += (_, _) => Update();
     }

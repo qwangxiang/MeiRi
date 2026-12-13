@@ -139,7 +139,6 @@ public partial class App : Application
             // the frosted glass is a capture of the desktop, so it is taken before anything of
             // this app is on screen (the capture would otherwise photograph our own cards)
             Frost.CaptureNow();
-            Frost.Start();
 
             Notes = new QuickNoteManager { Enabled = Settings.QuickNotes };
             Calendar = new CalendarHost(Store, Settings);

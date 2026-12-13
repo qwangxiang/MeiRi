@@ -151,6 +151,8 @@ public sealed class CalendarHost : IDisposable
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
     {
+        // the frost was captured against monitors that no longer exist
+        Frost.Reset();
         ScheduleRelayout();
         // a resolution change usually arrives in bursts; check again once things settle
         var once = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
