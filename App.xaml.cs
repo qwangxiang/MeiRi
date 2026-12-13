@@ -167,6 +167,12 @@ public partial class App : Application
                 };
                 diag.Start();
             }
+            // dev only: A/B a selftest against the old frost behaviour (no tracking, no captures)
+            if (e.Args.Contains("--nofrost"))
+            {
+                Frost.Paused = true;
+                Frost.StaticSlices = true;
+            }
             if (e.Args.Contains("--probe")) DevProbe.Run(Calendar, Store, ShutdownApp);
             if (e.Args.Contains("--drag")) DevDrag.Run(Calendar, Notes, ShutdownApp);
             if (e.Args.Contains("--stack")) DevStack.Run(Calendar, ShutdownApp);
@@ -176,6 +182,7 @@ public partial class App : Application
             if (e.Args.Contains("--clip")) DevClip.Run(Notes, ShutdownApp);
             if (e.Args.Contains("--resize")) DevResize.Run(Notes, ShutdownApp);
             if (e.Args.Contains("--glass")) DevGlass.Run(Calendar, Notes, ShutdownApp);
+            if (e.Args.Contains("--frost")) DevFrost.Run(Calendar, ShutdownApp);
             if (e.Args.Contains("--hold")) DevProbe.Hold(Calendar, Store, !e.Args.Contains("--nopreview"), ShutdownApp);
             if (e.Args.Contains("--frames")) DevLab.Interactions(Calendar, Store, ShutdownApp);
             Log.Write($"startup complete in {startup.ElapsedMilliseconds} ms");

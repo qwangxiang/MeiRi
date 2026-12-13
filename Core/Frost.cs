@@ -42,11 +42,33 @@ public sealed class FrostLayer
 }
 
 /// <summary>
+/// A small piece of desktop, captured around a card that is being dragged. The monitor-wide layer
+/// is cheap to re-slice but old; a patch is fresh and only as big as the card plus a margin, so a
+/// whole drag can afford several of them a second.
+/// </summary>
+public sealed class FrostPatch
+{
+    /// <summary>Physical screen rectangle the patch covers.</summary>
+    public Native.RECT Bounds;
+
+    public BitmapSource? Image;
+
+    /// <summary>When the capture was taken (<see cref="Environment.TickCount64"/>).</summary>
+    public long BuiltAt;
+
+    public bool Covers(Native.RECT rect)
+        => rect.Left >= Bounds.Left && rect.Top >= Bounds.Top
+           && rect.Right <= Bounds.Right && rect.Bottom <= Bounds.Bottom;
+}
+
+/// <summary>
 /// The frosted-glass backdrop. A layered window cannot ask the compositor for a blur (the DWM
 /// blur-behind API is ignored on <c>WS_EX_LAYERED</c> windows), so the glass is painted: the
 /// desktop under the window is captured, shrunk, blurred and tinted, and the card draws that
-/// image as its background. One capture per monitor is kept around, so a card that moves only
-/// re-crops it and a card that appears costs nothing.
+/// image as its background. One capture per monitor is kept around, so a card that appears costs
+/// nothing, and a card that moves re-crops the image at frame rate (the glass has to stay glued
+/// to the desktop, not to the card) while a small fresh patch of the same desktop is captured
+/// behind it a few times a second.
 /// </summary>
 public static class Frost
 {
@@ -70,13 +92,41 @@ public static class Frost
     private static bool _capturing;
     private static long _lastCapture;
 
+    // our own windows have to disappear from a capture for as long as any capture is in flight;
+    // several of them can overlap (a dragged card re-captures while a full refresh runs)
+    private static readonly object ExcludeGate = new();
+    private static List<IntPtr>? _excluded;
+    private static int _excludeDepth;
+
     /// <summary>Kept for diagnostics: how long the last capture + blur took.</summary>
     public static long LastBuildMs { get; private set; }
     public static int BuildCount { get; private set; }
     public static string? LastError { get; private set; }
 
+    /// <summary>Diagnostics: small captures taken for dragged cards, and how long one took.</summary>
+    public static int PatchCount { get; private set; }
+    public static long LastPatchMs { get; private set; }
+
+    /// <summary>Diagnostics: how many times a card re-cut its frost slice (each one repaints the card).</summary>
+    public static int CropCount { get; internal set; }
+
     /// <summary>Dev switch: stop taking captures, so a synthetic-input selftest measures only input.</summary>
     public static bool Paused;
+
+    /// <summary>Dev switch: freeze the slice during a drag (the old behaviour), to measure what tracking costs.</summary>
+    public static bool StaticSlices;
+
+    /// <summary>
+    /// How the frost image is scaled onto the card. The backdrop is already blurred and shrunk 4x,
+    /// so a cheaper filter is hard to see but a lot faster to paint in software.
+    /// </summary>
+    public static BitmapScalingMode SliceScaling = BitmapScalingMode.NearestNeighbor;
+
+    /// <summary>
+    /// Minimum milliseconds between two re-cuts of a moving card's slice; negative re-cuts on every
+    /// move message. A re-cut repaints the whole card, so this is what keeps a drag affordable.
+    /// </summary>
+    public static int SliceCadence = 60;
 
     /// <summary>
     /// Recaptures when the cached frost has gone stale. There is no timer behind this: a desktop
@@ -177,7 +227,7 @@ public static class Frost
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var monitors = ScreenUtil.GetMonitors();
         var fresh = new Dictionary<IntPtr, FrostLayer>(monitors.Count);
-        bool excluded = Exclude(own, true);
+        HoldExclusion(own);
         try
         {
             foreach (var monitor in monitors)
@@ -188,7 +238,7 @@ public static class Frost
         }
         finally
         {
-            if (excluded) Exclude(own, false);
+            ReleaseExclusion();
         }
         if (fresh.Count == 0) return;
         lock (Gate)
@@ -220,12 +270,36 @@ public static class Frost
         return list;
     }
 
+    /// <summary>The visible windows of this process, for the capture exclusion. Call on the UI thread.</summary>
+    internal static List<IntPtr> CaptureHandles() => OwnHandles();
+
     /// <summary>
     /// Hides this process's windows from the capture. Without it a card would photograph itself,
     /// and every refresh would smear more of the card into its own backdrop. The flag is only set
     /// while a capture runs: leaving it on would keep the app out of every screen shot the user
-    /// takes.
+    /// takes. Reference counted, because a dragged card re-captures while a full refresh runs.
     /// </summary>
+    internal static void HoldExclusion(List<IntPtr> handles)
+    {
+        lock (ExcludeGate)
+        {
+            if (_excludeDepth++ > 0) return;
+            _excluded = handles;
+            Exclude(handles, true);
+        }
+    }
+
+    internal static void ReleaseExclusion()
+    {
+        lock (ExcludeGate)
+        {
+            if (_excludeDepth == 0 || --_excludeDepth > 0) return;
+            var handles = _excluded;
+            _excluded = null;
+            if (handles is not null) Exclude(handles, false);
+        }
+    }
+
     private static bool Exclude(List<IntPtr> handles, bool on)
     {
         if (handles.Count == 0) return false;
@@ -254,6 +328,46 @@ public static class Frost
             Scrim = Tint(pixels, tw, th, ScrimVeil, ScrimTint, half: 96),
             BuiltAt = Environment.TickCount64
         };
+    }
+
+    /// <summary>
+    /// Captures one small rectangle of the desktop, shrunk and veiled for a card. This is the live
+    /// backdrop of a card that is being dragged: the area is the card plus a margin, so it takes
+    /// ~25 ms against ~80 ms for a whole 4K monitor, and most of that is waiting for the compositor
+    /// to hand out a frame. Call from a worker thread.
+    /// </summary>
+    public static FrostPatch? CapturePatch(Native.RECT bounds)
+    {
+        var monitor = ScreenUtil.MonitorAt(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        var clipped = ClampTo(bounds, monitor.Bounds);
+        int width = clipped.Width, height = clipped.Height;
+        if (width < 16 || height < 16) return null;
+        int tw = Math.Max(8, width / FrostLayer.Downscale);
+        int th = Math.Max(8, height / FrostLayer.Downscale);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var pixels = Grab(clipped.Left, clipped.Top, width, height, tw, th);
+        if (pixels is null) return null;
+        Blur(pixels, tw, th, BlurRadius);
+        var patch = new FrostPatch
+        {
+            Bounds = clipped,
+            Image = Tint(pixels, tw, th, CardVeil, CardTint, half: 96),
+            BuiltAt = Environment.TickCount64
+        };
+        LastPatchMs = watch.ElapsedMilliseconds;
+        PatchCount++;
+        return patch;
+    }
+
+    /// <summary>Keeps a rectangle inside a monitor: a capture outside one reads as garbage.</summary>
+    private static Native.RECT ClampTo(Native.RECT rect, Native.RECT into)
+    {
+        int left = Math.Max(rect.Left, into.Left);
+        int top = Math.Max(rect.Top, into.Top);
+        int right = Math.Min(rect.Right, into.Right);
+        int bottom = Math.Min(rect.Bottom, into.Bottom);
+        if (right <= left || bottom <= top) return default;
+        return new Native.RECT { Left = left, Top = top, Right = right, Bottom = bottom };
     }
 
     private static byte[]? Grab(int x, int y, int width, int height, int tw, int th)
@@ -439,8 +553,7 @@ public static class Frost
     /// <summary>Recaptures one monitor synchronously and keeps it in the cache.</summary>
     public static void CaptureOne(Native.RECT bounds)
     {
-        var own = OwnHandles();
-        bool excluded = Exclude(own, true);
+        HoldExclusion(OwnHandles());
         try
         {
             var layer = Build(bounds);
@@ -463,7 +576,7 @@ public static class Frost
         }
         finally
         {
-            if (excluded) Exclude(own, false);
+            ReleaseExclusion();
         }
     }
 
@@ -514,16 +627,23 @@ public static class Frost
         foreach (var card in Attached.ToArray()) card.Refresh();
     }
 
+    internal static void Detach(FrostCard card)
+    {
+        Attached.Remove(card);
+    }
+
     /// <summary>
-    /// Makes <paramref name="card"/> frosted: its background becomes the screen under it. The
-    /// slice is recomputed when the window settles (not on every move message: changing the
-    /// background re-renders the whole card, and a drag must stay cheap).
+    /// Makes <paramref name="card"/> frosted: its background becomes the screen under it. The slice
+    /// is re-cut while the window moves — on a cadence that keeps the drag affordable, sooner when
+    /// it has travelled far — so the glass stays glued to the desktop instead of dragging a
+    /// photograph along, and a small patch of the desktop around it is captured a few times a
+    /// second so the backdrop is current too.
     /// </summary>
     public static void Attach(Border card, Window window, FrostKind kind = FrostKind.Card)
     {
         var frostCard = new FrostCard(card, window, kind);
         Attached.Add(frostCard);
-        window.Closed += (_, _) => Attached.Remove(frostCard);
+        window.Closed += (_, _) => frostCard.Close();
         frostCard.Refresh();
     }
 }
@@ -531,11 +651,41 @@ public static class Frost
 /// <summary>Keeps one card's background in sync with the frost under its rectangle.</summary>
 internal sealed class FrostCard
 {
+    /// <summary>Physical pixels of desktop captured around the card while it moves.</summary>
+    private const int PatchMargin = 72;
+
+    /// <summary>How often that patch is re-captured while the card is moving.</summary>
+    private const int PatchIntervalMs = 100;
+
+    /// <summary>No move for this long and the card counts as settled: the live captures stop.</summary>
+    private const int MotionEndMs = 240;
+
+    /// <summary>A second move inside this window is a drag, not a one-off placement.</summary>
+    private const int MotionWindowMs = 150;
+
+    /// <summary>A patch older than this is no better than the monitor-wide layer.</summary>
+    private const int PatchMaxAgeMs = 2000;
+
+    /// <summary>A slice this far out of date is re-cut whatever the cadence says (physical px).</summary>
+    private const int SliceJumpPx = 96;
+
     private readonly Border _card;
     private readonly Window _window;
     private readonly FrostKind _kind;
     private readonly DispatcherTimer _settle;
+
+    // the live patch and the rectangle the worker should capture around, both under _patchGate
+    private readonly object _patchGate = new();
+    private FrostPatch? _patch;
+    private Native.RECT _rect;
+    private FrostPatch? _painted;
+    private Native.RECT _paintedRect;
+    private Native.RECT _sliceRect;
+    private long _lastSlice;
+    private long _lastMove;
+    private bool _live;
     private bool _updating;
+    private bool _closed;
 
     public FrostCard(Border card, Window window, FrostKind kind)
     {
@@ -551,47 +701,153 @@ internal sealed class FrostCard
             _settle.Stop();
             // a card that just stopped moving is over a desktop that may have changed underneath
             Frost.EnsureFresh();
-            Update();
+            Update(moving: false);
         };
-        window.LocationChanged += (_, _) => Delay();
-        window.SizeChanged += (_, _) => Delay();
+        window.LocationChanged += (_, _) => Moved();
+        window.SizeChanged += (_, _) => Moved();
         window.IsVisibleChanged += (_, _) =>
         {
             if (!window.IsVisible) return;
             // this is the moment the frost is looked at, so it is the moment to notice the desktop
             // has moved on (rate limited inside Frost)
             Frost.EnsureFresh();
-            Update();
+            Update(moving: false);
         };
-        card.Loaded += (_, _) => Update();
+        card.Loaded += (_, _) => Update(moving: false);
     }
 
-    private void Delay()
+    public void Close()
     {
-        // a drag or a resize fires these at frame rate; waiting for the motion to stop keeps the
-        // card at its old slice (it simply slides, like a pane of glass over a photograph) instead
-        // of re-rendering the whole window sixty times a second
-        if (!_window.IsVisible) return;
+        _closed = true;
+        Frost.Detach(this);
+    }
+
+    private void Moved()
+    {
+        if (_closed || !_window.IsVisible) return;
+        long now = Environment.TickCount64;
+        long since = now - Volatile.Read(ref _lastMove);
+        Volatile.Write(ref _lastMove, now);
+        if (!Frost.StaticSlices)
+        {
+            // one move in a quiet window means the card was placed, not dragged: a hover preview
+            // or a fresh card must not start a capture loop
+            bool dragging = since < MotionWindowMs;
+            if (dragging && !_live) StartLive();
+            if (Due(now)) Update(moving: dragging);
+        }
         _settle.Stop();
         _settle.Start();
     }
 
-    public void Refresh()
+    /// <summary>
+    /// Whether the glass has to be re-cut right now. A re-cut repaints the whole card (~7 ms for a
+    /// large card with the cheap filter, 26 ms with the default one), so it happens on a cadence
+    /// that looks live instead of on every move message, and at once when the card has travelled
+    /// far enough that the slice would be visibly out of place.
+    /// </summary>
+    private bool Due(long now)
     {
-        Update();
+        int cadence = Frost.SliceCadence;
+        if (cadence < 0) return true;
+        if (now - _lastSlice >= cadence) return true;
+        var rect = CardRect();
+        return Math.Abs(rect.Left - _sliceRect.Left) >= SliceJumpPx
+               || Math.Abs(rect.Top - _sliceRect.Top) >= SliceJumpPx;
     }
 
-    private void Update()
+    /// <summary>
+    /// Captures a small patch of the desktop around the card, repeatedly, for as long as it keeps
+    /// moving. The capture itself only takes ~25 ms for a card-sized rectangle, but most of that is
+    /// waiting for the compositor to hand out a frame, so it runs off the UI thread and never
+    /// between two mouse messages.
+    /// </summary>
+    private void StartLive()
     {
-        if (_updating) return;
+        if (Frost.Paused) return;
+        _live = true;
+        var dispatcher = _window.Dispatcher;
+        var handles = Frost.CaptureHandles();
+        var interval = PatchIntervalMs;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            bool held = false;
+            try
+            {
+                Frost.HoldExclusion(handles);
+                held = true;
+                while (!_closed)
+                {
+                    if (Environment.TickCount64 - Volatile.Read(ref _lastMove) > MotionEndMs) break;
+                    Native.RECT rect;
+                    lock (_patchGate) rect = _rect;
+                    var patch = Frost.CapturePatch(Expand(rect, PatchMargin));
+                    if (patch is not null)
+                    {
+                        lock (_patchGate) _patch = patch;
+                        dispatcher.BeginInvoke(new Action(() => Update(moving: true)),
+                            DispatcherPriority.Render);
+                    }
+                    // sleep in slices, so a finished drag stops the captures at once
+                    for (int waited = 0; waited < interval && !_closed; waited += 10) Thread.Sleep(10);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("frost patch failed: " + ex.Message);
+            }
+            finally
+            {
+                if (held) Frost.ReleaseExclusion();
+                _live = false;
+            }
+        });
+    }
+
+    private static Native.RECT Expand(Native.RECT rect, int margin)
+        => new()
+        {
+            Left = rect.Left - margin,
+            Top = rect.Top - margin,
+            Right = rect.Right + margin,
+            Bottom = rect.Bottom + margin
+        };
+
+    public void Refresh()
+    {
+        Update(moving: false);
+    }
+
+    private void Update(bool moving)
+    {
+        if (_updating || _closed) return;
         if (!_window.IsLoaded || !_card.IsLoaded) return;
         _updating = true;
         try
         {
             var rect = CardRect();
-            var brush = Frost.Brush(rect, _kind);
+            FrostPatch? patch;
+            lock (_patchGate)
+            {
+                _rect = rect;
+                patch = _patch;
+            }
+            // nothing moved and no new patch: the brush on the card is still the right one
+            if (ReferenceEquals(patch, _painted) && SameRect(rect, _paintedRect)) return;
+            var brush = Slice(patch, rect) ?? Frost.Brush(rect, _kind);
             if (brush is null) return;
+            // While the window moves the slice is scaled with the cheapest filter: the source is
+            // already blurred and shrunk 4x, so the difference cannot be seen in motion, and it
+            // makes the repaint 3.7x cheaper (measured: 7 ms against 26 ms for a 630x912 card).
+            // A card at rest gets the default filter back, which is one last repaint.
+            RenderOptions.SetBitmapScalingMode(_card,
+                moving ? Frost.SliceScaling : BitmapScalingMode.Unspecified);
             _card.Background = brush;
+            _painted = patch;
+            _paintedRect = rect;
+            _sliceRect = rect;
+            _lastSlice = Environment.TickCount64;
+            Frost.CropCount++;
         }
         catch (Exception ex)
         {
@@ -602,6 +858,20 @@ internal sealed class FrostCard
             _updating = false;
         }
     }
+
+    /// <summary>The card's slice out of a fresh patch, when the patch still covers the card.</summary>
+    private static ImageBrush? Slice(FrostPatch? patch, Native.RECT rect)
+    {
+        if (patch?.Image is null) return null;
+        if (Environment.TickCount64 - patch.BuiltAt > PatchMaxAgeMs) return null;
+        if (!patch.Covers(rect)) return null;
+        double scale = 1.0 / FrostLayer.Downscale;
+        return Frost.Crop(patch.Image, (rect.Left - patch.Bounds.Left) * scale,
+            (rect.Top - patch.Bounds.Top) * scale, rect.Width * scale, rect.Height * scale);
+    }
+
+    private static bool SameRect(Native.RECT a, Native.RECT b)
+        => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
 
     private Native.RECT CardRect()
     {

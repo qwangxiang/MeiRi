@@ -55,6 +55,9 @@ public partial class DayEditorWindow : Window
 
     public TaskBoard Board { get; }
 
+    /// <summary>Diagnostics: the frosted card, so a selftest can see how its frost is cut.</summary>
+    internal Border CardElement => Card;
+
     public DateOnly CurrentDate => Board.Data.Date;
 
     public void CloseForShutdown()

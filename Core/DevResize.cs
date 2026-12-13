@@ -46,6 +46,7 @@ public static class DevResize
         int tick = 0;
         int passed = 0;
         var before = default(Native.RECT);
+        var settled = default(Native.RECT);
         var press = default(Native.POINT);
         int dx = 0, dy = 0, xSign = 0, ySign = 0;
         string name = string.Empty;
@@ -75,8 +76,13 @@ public static class DevResize
                                 press.Y + (int)Math.Round(dy * progress));
                             break;
                         }
-                        // one extra tick so the last move is delivered before the release
-                        if (tick == Steps + 1) break;
+                        // the last move is delivered as its own message, so the release can arrive
+                        // before the window has caught up: wait until the rectangle stops changing
+                        Native.GetWindowRect(hwnd, out var held);
+                        bool stable = held.Left == settled.Left && held.Top == settled.Top
+                                      && held.Width == settled.Width && held.Height == settled.Height;
+                        settled = held;
+                        if (!stable && tick < Steps + 10) break;
                         Native.mouse_event(Native.MOUSEEVENTF_LEFTUP, 0, 0, 0, IntPtr.Zero);
                         if (CheckCase()) passed++;
                         phase = 2;
@@ -112,6 +118,7 @@ public static class DevResize
         {
             (name, xSign, ySign, dx, dy) = Cases[caseIndex];
             Native.GetWindowRect(hwnd, out before);
+            settled = before;
             press = Anchored(before, xSign, ySign);
             Native.SetCursorPos(press.X, press.Y);
             var under = Native.WindowFromPoint(press);
